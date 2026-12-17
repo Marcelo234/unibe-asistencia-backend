@@ -1,0 +1,3296 @@
+openapi: 3.0.3
+info:
+  title: API del sistema web de control de asistencia docente - UNIB.E
+  version: 0.2.3
+  description: 'Contrato inicial para backend (Node.js, Express, TypeScript) y frontend (Angular).
+
+
+    **Convenciones:** JSON en snake_case, alineado al modelo de datos; fechas ISO 8601 (las marcaciones con offset -05:00); la hora de las marcaciones la toma
+    siempre el servidor (America/Guayaquil). Autenticación con token Bearer. Errores con `{code, message, details[]}`.
+
+
+    **Decisiones cerradas (v0.2.2):** Talento Humano gestiona catálogos y calendario; el dashboard de indicadores entra al alcance; margen de salida anticipada de 10 minutos y aviso de clase 15 minutos antes (configurables); nombres de campos y rutas en inglés; aviso por bandeja interna (el correo queda como trabajo futuro).
+
+
+    **Permisos:** la API autoriza por permiso, nunca por nombre de rol. `x-permission` lista los permisos que dan acceso (basta uno); sin él, basta con la sesión iniciada. `x-roles` indica los roles iniciales que los tienen. El sufijo `_own`, `_program` o `_all` fija el alcance; la carrera de `_program` es la que dirige el usuario (PROGRAM.director_id). Marcar asistencia exige además estar registrado como docente.
+
+
+    **Cambios en v0.2.2:** catálogo de 19 permisos por módulo, `x-permission` por endpoint y `Permission.module`.
+
+
+    **Cambios en v0.2.1:** el Director ve todos los docentes; feriados y cambios de horario eliminan las clases futuras sin registro; los horarios se versionan (active); ventana de salida de 30 minutos; se corrige cualquier clase cerrada; PATCH admite cuerpos parciales.
+
+
+    **Cambios respecto a v0.1.0:** GET /teachers y GET /directors, GET /audit-logs, PATCH /auth/me/password, GET /reports/indicators; Notification con type y payload; los roles se desactivan (active) en lugar de eliminarse; /imports acepta teachers; Holiday con type y end_date; Correction con session_id y record_id nulo; login con ACCOUNT_DISABLED.
+
+
+    **Cambios en v0.2.3 (propuesta, pendiente de aceptación del backend):** `POST /auth/refresh` con cookie HttpOnly; bloqueo de login y política de contraseñas; `AttendanceRecord` con usuario e IP de cada marcación; las clases se generan para todo el período al guardar el horario; filtro `period_id` en cumplimiento y reportes; `ScheduleSaved.sessions_deleted`; permiso por tipo de carga en `/imports`; se retira `/jobs/runs`.
+
+
+    Los listados cortos (`/holidays`, `/roles`, `/permissions`, `/sessions/today` e historial de correcciones) devuelven un arreglo sin paginar.'
+servers:
+- url: http://localhost:3000/api/v1
+  description: Desarrollo
+tags:
+- name: Autenticación y roles
+- name: Académico
+- name: Horarios
+- name: Asistencia
+- name: Cumplimiento
+- name: Reportes
+- name: Avisos
+- name: Configuración
+- name: Auditoría
+security:
+- bearerAuth: []
+paths:
+  /auth/login:
+    post:
+      tags:
+      - Autenticación y roles
+      summary: Iniciar sesión
+      description: 'Acepta correo institucional o cédula. Tras 5 intentos fallidos en 15 minutos responde 429 con `Retry-After`. El éxito entrega además la cookie `refresh_token` (ver /auth/refresh).
+
+
+        **Casos de uso:** CU-01. **Roles:** público.'
+      x-roles: []
+      x-use-cases:
+      - CU-01
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Sesión iniciada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Cuenta desactivada (ACCOUNT_DISABLED)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          description: Demasiados intentos (TOO_MANY_ATTEMPTS)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security: []
+  /auth/logout:
+    post:
+      tags:
+      - Autenticación y roles
+      summary: Cerrar sesión
+      description: 'Borra la cookie `refresh_token` e invalida los refresh tokens del usuario (APP_USER.token_version).
+
+
+        **Casos de uso:** CU-01. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-01
+      responses:
+        '204':
+          description: Sesión cerrada
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /auth/refresh:
+    post:
+      tags:
+      - Autenticación y roles
+      summary: Renovar la sesión
+      description: 'Sin cuerpo. Lee la cookie `refresh_token` (HttpOnly, Secure, SameSite=Strict, Path=/api/v1/auth, 8 horas), la rota y devuelve un token de acceso nuevo. Deja de servir al cerrar sesión, cambiar la contraseña o desactivar la cuenta. La API usa CORS con credenciales solo para el origen del frontend.
+
+
+        **Casos de uso:** CU-01. **Roles:** público (exige la cookie).'
+      x-roles: []
+      x-use-cases:
+      - CU-01
+      security: []
+      responses:
+        '200':
+          description: Sesión renovada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /auth/me:
+    get:
+      tags:
+      - Autenticación y roles
+      summary: Usuario actual y sus permisos
+      description: '**Casos de uso:** CU-01. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-01
+      responses:
+        '200':
+          description: Usuario autenticado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /auth/me/password:
+    patch:
+      tags:
+      - Autenticación y roles
+      summary: Cambiar la contraseña propia
+      description: 'Exige la contraseña actual (422 INVALID_CURRENT_PASSWORD si no coincide).
+
+
+        **Casos de uso:** CU-01. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-01
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '204':
+          description: Contraseña cambiada
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /users:
+    get:
+      tags:
+      - Autenticación y roles
+      summary: Listar usuarios
+      description: '**Casos de uso:** CU-10. **Roles:** Superadministrador.'
+      x-permission:
+      - users.manage
+      x-roles:
+      - Superadministrador
+      x-use-cases:
+      - CU-10
+      parameters:
+      - $ref: '#/components/parameters/page'
+      - $ref: '#/components/parameters/page_size'
+      - name: role_id
+        in: query
+        schema:
+          type: integer
+      - name: q
+        in: query
+        schema:
+          type: string
+        description: Busca por nombre, correo o cédula
+      responses:
+        '200':
+          description: Usuarios
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/User'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags:
+      - Autenticación y roles
+      summary: Crear usuario
+      description: '**Casos de uso:** CU-10. **Roles:** Superadministrador.'
+      x-permission:
+      - users.manage
+      x-roles:
+      - Superadministrador
+      x-use-cases:
+      - CU-10
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserCreate'
+      responses:
+        '201':
+          description: Creado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /users/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+    get:
+      tags:
+      - Autenticación y roles
+      summary: Obtener usuario
+      description: '**Casos de uso:** CU-10. **Roles:** Superadministrador.'
+      x-permission:
+      - users.manage
+      x-roles:
+      - Superadministrador
+      x-use-cases:
+      - CU-10
+      responses:
+        '200':
+          description: Usuario
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    patch:
+      tags:
+      - Autenticación y roles
+      summary: Editar, activar o desactivar usuario; restablecer contraseña
+      description: 'Los usuarios no se eliminan: se desactivan.
+
+
+        **Casos de uso:** CU-10. **Roles:** Superadministrador.'
+      x-permission:
+      - users.manage
+      x-roles:
+      - Superadministrador
+      x-use-cases:
+      - CU-10
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserUpdate'
+      responses:
+        '200':
+          description: Actualizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /roles:
+    get:
+      tags:
+      - Autenticación y roles
+      summary: Listar roles
+      description: '**Casos de uso:** CU-10. **Roles:** Superadministrador.'
+      x-permission:
+      - roles.manage
+      - users.manage
+      x-roles:
+      - Superadministrador
+      x-use-cases:
+      - CU-10
+      responses:
+        '200':
+          description: Roles
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Role'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags:
+      - Autenticación y roles
+      summary: Crear rol
+      description: '**Casos de uso:** CU-10. **Roles:** Superadministrador.'
+      x-permission:
+      - roles.manage
+      x-roles:
+      - Superadministrador
+      x-use-cases:
+      - CU-10
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleWrite'
+      responses:
+        '201':
+          description: Creado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /roles/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+    patch:
+      tags:
+      - Autenticación y roles
+      summary: Editar o desactivar rol
+      description: 'Los roles no se eliminan: se desactivan (active = false). Responde 409 si se desactiva un rol inicial o con usuarios asignados, o si dejaría de haber un usuario activo con `users.manage` y `roles.manage`.
+
+
+        **Casos de uso:** CU-10. **Roles:** Superadministrador.'
+      x-permission:
+      - roles.manage
+      x-roles:
+      - Superadministrador
+      x-use-cases:
+      - CU-10
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleUpdate'
+      responses:
+        '200':
+          description: Actualizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /permissions:
+    get:
+      tags:
+      - Autenticación y roles
+      summary: Catálogo de permisos
+      description: 'Catálogo fijo de 19 permisos agrupados por módulo, cargado con la base de datos. No se crean ni se editan.
+
+
+        **Casos de uso:** CU-10. **Roles:** Superadministrador.'
+      x-permission:
+      - roles.manage
+      x-roles:
+      - Superadministrador
+      x-use-cases:
+      - CU-10
+      responses:
+        '200':
+          description: Permisos
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Permission'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /roles/{id}/permissions:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+    put:
+      tags:
+      - Autenticación y roles
+      summary: Reemplazar permisos del rol
+      description: 'Responde 409 si dejaría de haber un usuario activo con `users.manage` y `roles.manage`.
+
+
+        **Casos de uso:** CU-10. **Roles:** Superadministrador.'
+      x-permission:
+      - roles.manage
+      x-roles:
+      - Superadministrador
+      x-use-cases:
+      - CU-10
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - permission_ids
+              properties:
+                permission_ids:
+                  type: array
+                  items:
+                    type: integer
+      responses:
+        '200':
+          description: Permisos asignados
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /academic-periods:
+    get:
+      tags:
+      - Académico
+      summary: Listar períodos académicos
+      description: '**Casos de uso:** CU-15,CU-04. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-15
+      - CU-04
+      parameters:
+      - $ref: '#/components/parameters/page'
+      - $ref: '#/components/parameters/page_size'
+      - name: active
+        in: query
+        schema:
+          type: boolean
+      responses:
+        '200':
+          description: Períodos académicos
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AcademicPeriod'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags:
+      - Académico
+      summary: Crear período académico
+      description: '**Casos de uso:** CU-15. **Roles:** Talento Humano.'
+      x-permission:
+      - catalogs.manage
+      x-roles:
+      - Talento Humano
+      x-use-cases:
+      - CU-15
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AcademicPeriodWrite'
+      responses:
+        '201':
+          description: Creado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AcademicPeriod'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /academic-periods/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+    get:
+      tags:
+      - Académico
+      summary: Obtener período académico
+      description: '**Casos de uso:** CU-15. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-15
+      responses:
+        '200':
+          description: Detalle
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AcademicPeriod'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    patch:
+      tags:
+      - Académico
+      summary: Editar o desactivar
+      description: 'No se puede desactivar un elemento en uso por un horario vigente (409).
+
+
+        **Casos de uso:** CU-15. **Roles:** Talento Humano.'
+      x-permission:
+      - catalogs.manage
+      x-roles:
+      - Talento Humano
+      x-use-cases:
+      - CU-15
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AcademicPeriodUpdate'
+      responses:
+        '200':
+          description: Actualizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AcademicPeriod'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /programs:
+    get:
+      tags:
+      - Académico
+      summary: Listar carreras
+      description: '**Casos de uso:** CU-15,CU-04. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-15
+      - CU-04
+      parameters:
+      - $ref: '#/components/parameters/page'
+      - $ref: '#/components/parameters/page_size'
+      - name: active
+        in: query
+        schema:
+          type: boolean
+      responses:
+        '200':
+          description: Carreras
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Program'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags:
+      - Académico
+      summary: Crear carreras
+      description: '**Casos de uso:** CU-15. **Roles:** Talento Humano.'
+      x-permission:
+      - catalogs.manage
+      x-roles:
+      - Talento Humano
+      x-use-cases:
+      - CU-15
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProgramWrite'
+      responses:
+        '201':
+          description: Creado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Program'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /programs/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+    get:
+      tags:
+      - Académico
+      summary: Obtener carrera
+      description: '**Casos de uso:** CU-15. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-15
+      responses:
+        '200':
+          description: Detalle
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Program'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    patch:
+      tags:
+      - Académico
+      summary: Editar o desactivar
+      description: 'No se puede desactivar un elemento en uso por un horario vigente (409).
+
+
+        **Casos de uso:** CU-15. **Roles:** Talento Humano.'
+      x-permission:
+      - catalogs.manage
+      x-roles:
+      - Talento Humano
+      x-use-cases:
+      - CU-15
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProgramUpdate'
+      responses:
+        '200':
+          description: Actualizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Program'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /courses:
+    get:
+      tags:
+      - Académico
+      summary: Listar materias
+      description: '**Casos de uso:** CU-15,CU-04. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-15
+      - CU-04
+      parameters:
+      - $ref: '#/components/parameters/page'
+      - $ref: '#/components/parameters/page_size'
+      - name: active
+        in: query
+        schema:
+          type: boolean
+      responses:
+        '200':
+          description: Materias
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Course'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags:
+      - Académico
+      summary: Crear materias
+      description: '**Casos de uso:** CU-15. **Roles:** Talento Humano.'
+      x-permission:
+      - catalogs.manage
+      x-roles:
+      - Talento Humano
+      x-use-cases:
+      - CU-15
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CourseWrite'
+      responses:
+        '201':
+          description: Creado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Course'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /courses/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+    get:
+      tags:
+      - Académico
+      summary: Obtener materia
+      description: '**Casos de uso:** CU-15. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-15
+      responses:
+        '200':
+          description: Detalle
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Course'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    patch:
+      tags:
+      - Académico
+      summary: Editar o desactivar
+      description: 'No se puede desactivar un elemento en uso por un horario vigente (409).
+
+
+        **Casos de uso:** CU-15. **Roles:** Talento Humano.'
+      x-permission:
+      - catalogs.manage
+      x-roles:
+      - Talento Humano
+      x-use-cases:
+      - CU-15
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CourseUpdate'
+      responses:
+        '200':
+          description: Actualizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Course'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /sections:
+    get:
+      tags:
+      - Académico
+      summary: Listar paralelos
+      description: '**Casos de uso:** CU-15,CU-04. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-15
+      - CU-04
+      parameters:
+      - $ref: '#/components/parameters/page'
+      - $ref: '#/components/parameters/page_size'
+      - name: active
+        in: query
+        schema:
+          type: boolean
+      responses:
+        '200':
+          description: Paralelos
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Section'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags:
+      - Académico
+      summary: Crear paralelos
+      description: '**Casos de uso:** CU-15. **Roles:** Talento Humano.'
+      x-permission:
+      - catalogs.manage
+      x-roles:
+      - Talento Humano
+      x-use-cases:
+      - CU-15
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SectionWrite'
+      responses:
+        '201':
+          description: Creado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Section'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /sections/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+    get:
+      tags:
+      - Académico
+      summary: Obtener paralelo
+      description: '**Casos de uso:** CU-15. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-15
+      responses:
+        '200':
+          description: Detalle
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Section'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    patch:
+      tags:
+      - Académico
+      summary: Editar o desactivar
+      description: 'No se puede desactivar un elemento en uso por un horario vigente (409).
+
+
+        **Casos de uso:** CU-15. **Roles:** Talento Humano.'
+      x-permission:
+      - catalogs.manage
+      x-roles:
+      - Talento Humano
+      x-use-cases:
+      - CU-15
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SectionUpdate'
+      responses:
+        '200':
+          description: Actualizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Section'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /classrooms:
+    get:
+      tags:
+      - Académico
+      summary: Listar aulas
+      description: '**Casos de uso:** CU-15,CU-04. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-15
+      - CU-04
+      parameters:
+      - $ref: '#/components/parameters/page'
+      - $ref: '#/components/parameters/page_size'
+      - name: active
+        in: query
+        schema:
+          type: boolean
+      responses:
+        '200':
+          description: Aulas
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Classroom'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags:
+      - Académico
+      summary: Crear aulas
+      description: '**Casos de uso:** CU-15. **Roles:** Talento Humano.'
+      x-permission:
+      - catalogs.manage
+      x-roles:
+      - Talento Humano
+      x-use-cases:
+      - CU-15
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClassroomWrite'
+      responses:
+        '201':
+          description: Creado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Classroom'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /classrooms/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+    get:
+      tags:
+      - Académico
+      summary: Obtener aula
+      description: '**Casos de uso:** CU-15. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-15
+      responses:
+        '200':
+          description: Detalle
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Classroom'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    patch:
+      tags:
+      - Académico
+      summary: Editar o desactivar
+      description: 'No se puede desactivar un elemento en uso por un horario vigente (409).
+
+
+        **Casos de uso:** CU-15. **Roles:** Talento Humano.'
+      x-permission:
+      - catalogs.manage
+      x-roles:
+      - Talento Humano
+      x-use-cases:
+      - CU-15
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClassroomUpdate'
+      responses:
+        '200':
+          description: Actualizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Classroom'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /teachers:
+    get:
+      tags:
+      - Académico
+      summary: Listar docentes
+      description: 'Director de Carrera, Talento Humano y Superadministrador ven todos los docentes; `program_id` filtra los que ya tienen horarios en esa carrera. Sirve para elegir el docente al armar un horario; para eso usar `active=true`.
+
+
+        **Casos de uso:** CU-06, CU-04. **Roles:** Director de Carrera, Talento Humano, Superadministrador.'
+      x-permission:
+      - teachers.view
+      x-roles:
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-06
+      - CU-04
+      parameters:
+      - $ref: '#/components/parameters/page'
+      - $ref: '#/components/parameters/page_size'
+      - name: program_id
+        in: query
+        schema:
+          type: integer
+      - name: active
+        in: query
+        schema:
+          type: boolean
+      - name: q
+        in: query
+        description: Busca por nombre, correo o cédula
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Lista
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Teacher'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /directors:
+    get:
+      tags:
+      - Académico
+      summary: Listar usuarios con rol Director de Carrera
+      description: 'Sirve para asignar el director al crear o editar una carrera.
+
+
+        **Casos de uso:** CU-15. **Roles:** Talento Humano, Superadministrador.'
+      x-permission:
+      - catalogs.manage
+      - users.manage
+      x-roles:
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-15
+      parameters:
+      - $ref: '#/components/parameters/page'
+      - $ref: '#/components/parameters/page_size'
+      - name: active
+        in: query
+        schema:
+          type: boolean
+      responses:
+        '200':
+          description: Lista
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DirectorSummary'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /holidays:
+    get:
+      tags:
+      - Académico
+      summary: Listar feriados y suspensiones
+      description: '**Casos de uso:** CU-14. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-14
+      parameters:
+      - name: period_id
+        in: query
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: Feriados
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Holiday'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags:
+      - Académico
+      summary: Registrar feriado o suspensión
+      description: 'Las clases de esas fechas no se generan y se eliminan las ya generadas que no tengan registro de asistencia.
+
+
+        **Casos de uso:** CU-14. **Roles:** Talento Humano.'
+      x-permission:
+      - calendar.manage
+      x-roles:
+      - Talento Humano
+      x-use-cases:
+      - CU-14
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HolidayWrite'
+      responses:
+        '201':
+          description: Creado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Holiday'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /holidays/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+    delete:
+      tags:
+      - Académico
+      summary: Quitar feriado
+      description: 'Borra el feriado (queda en la auditoría) y vuelve a generar, desde hoy en adelante, las clases de esas fechas según los horarios activos.
+
+
+        **Casos de uso:** CU-14. **Roles:** Talento Humano.'
+      x-permission:
+      - calendar.manage
+      x-roles:
+      - Talento Humano
+      x-use-cases:
+      - CU-14
+      responses:
+        '204':
+          description: Eliminado
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /schedules:
+    get:
+      tags:
+      - Horarios
+      summary: Consultar horarios
+      description: 'Docente: solo los suyos. Director: los de su carrera. Talento Humano y Superadministrador: todos.
+
+
+        **Casos de uso:** CU-04. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-permission:
+      - schedules.view_own
+      - schedules.view_program
+      - schedules.view_all
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-04
+      parameters:
+      - $ref: '#/components/parameters/page'
+      - $ref: '#/components/parameters/page_size'
+      - name: period_id
+        in: query
+        schema:
+          type: integer
+      - name: teacher_id
+        in: query
+        schema:
+          type: integer
+      - name: program_id
+        in: query
+        schema:
+          type: integer
+      - name: weekday
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 7
+      - name: active
+        in: query
+        description: Por defecto solo los horarios activos
+        schema:
+          type: boolean
+          default: true
+      responses:
+        '200':
+          description: Horarios
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Schedule'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags:
+      - Horarios
+      summary: Registrar horario semanal
+      description: 'Solo de su carrera. Valida que docente y aula no tengan otra clase a la misma hora. Al guardar genera
+        de inmediato las clases afectadas desde hoy en adelante.
+
+
+        **Casos de uso:** CU-06. **Roles:** Director de Carrera.'
+      x-permission:
+      - schedules.manage_program
+      x-roles:
+      - Director de Carrera
+      x-use-cases:
+      - CU-06
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScheduleWrite'
+      responses:
+        '201':
+          description: Creado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScheduleSaved'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /schedules/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+    get:
+      tags:
+      - Horarios
+      summary: Obtener horario
+      description: '**Casos de uso:** CU-04. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-permission:
+      - schedules.view_own
+      - schedules.view_program
+      - schedules.view_all
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-04
+      responses:
+        '200':
+          description: Horario
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Schedule'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    patch:
+      tags:
+      - Horarios
+      summary: Modificar horario
+      description: 'No modifica el horario original: lo desactiva (`active: false`) y crea uno nuevo, que se devuelve con otro `id`. Las clases pasadas y las que tienen registro siguen ligadas al anterior; las futuras sin registro se eliminan y se generan con el nuevo.
+
+
+        **Casos de uso:** CU-06. **Roles:** Director de Carrera.'
+      x-permission:
+      - schedules.manage_program
+      x-roles:
+      - Director de Carrera
+      x-use-cases:
+      - CU-06
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScheduleUpdate'
+      responses:
+        '200':
+          description: Actualizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScheduleSaved'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    delete:
+      tags:
+      - Horarios
+      summary: Desactivar horario
+      description: 'No borra el horario: lo desactiva (`active: false`). Se eliminan las clases futuras sin registro; se conservan las pasadas y las que ya tienen entrada.
+
+
+        **Casos de uso:** CU-06. **Roles:** Director de Carrera.'
+      x-permission:
+      - schedules.manage_program
+      x-roles:
+      - Director de Carrera
+      x-use-cases:
+      - CU-06
+      responses:
+        '204':
+          description: Desactivado
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /imports:
+    post:
+      tags:
+      - Horarios
+      summary: Subir y validar archivo CSV
+      description: 'Valida el archivo y devuelve los errores por fila. No guarda nada hasta confirmar. Horarios: solo Director
+        de Carrera (su carrera). Catálogos: Talento Humano. Docentes: Superadministrador.
+
+
+        La API exige el permiso que corresponde a `kind`, tanto al subir como al confirmar, y responde 403 si falta: `schedules` → `schedules.manage_program`; `catalogs` → `catalogs.manage`; `teachers` → `users.manage`.
+
+
+        **Casos de uso:** CU-17, CU-10. **Roles:** Director de Carrera, Talento Humano, Superadministrador (cada uno solo su tipo de carga).'
+      x-permission:
+      - schedules.manage_program
+      - catalogs.manage
+      - users.manage
+      x-roles:
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-17
+      - CU-10
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+              - kind
+              - file
+              properties:
+                kind:
+                  type: string
+                  enum:
+                  - schedules
+                  - catalogs
+                  - teachers
+                catalog:
+                  type: string
+                  enum:
+                  - academic-periods
+                  - programs
+                  - courses
+                  - sections
+                  - classrooms
+                  description: Obligatorio si kind = catalogs
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: Validación terminada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImportPreview'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /imports/{id}/confirm:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      tags:
+      - Horarios
+      summary: Confirmar la carga
+      description: 'Guarda los registros válidos y genera las clases afectadas. Aplica las mismas validaciones de cruces que
+        CU-06.
+
+
+        **Casos de uso:** CU-17, CU-10. **Roles:** Director de Carrera, Talento Humano, Superadministrador (solo quien subió el archivo).'
+      x-permission:
+      - schedules.manage_program
+      - catalogs.manage
+      - users.manage
+      x-roles:
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-17
+      - CU-10
+      responses:
+        '200':
+          description: Carga aplicada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImportResult'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /sessions:
+    get:
+      tags:
+      - Cumplimiento
+      summary: Consultar cumplimiento por clase
+      description: 'Docente: solo sus clases. Director: las de su carrera. Talento Humano: todas. Incluye el tema dictado.
+
+
+        **Casos de uso:** CU-12. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-permission:
+      - compliance.view_own
+      - compliance.view_program
+      - compliance.view_all
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-12
+      parameters:
+      - $ref: '#/components/parameters/page'
+      - $ref: '#/components/parameters/page_size'
+      - name: date_from
+        in: query
+        schema:
+          type: string
+          format: date
+      - name: date_to
+        in: query
+        schema:
+          type: string
+          format: date
+      - name: teacher_id
+        in: query
+        schema:
+          type: integer
+      - name: period_id
+        in: query
+        schema:
+          type: integer
+      - name: program_id
+        in: query
+        schema:
+          type: integer
+      - name: status
+        in: query
+        schema:
+          $ref: '#/components/schemas/SessionStatus'
+      responses:
+        '200':
+          description: Clases
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ClassSession'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /sessions/today:
+    get:
+      tags:
+      - Asistencia
+      summary: Clases de hoy del docente autenticado
+      description: '**Casos de uso:** CU-02,CU-03. **Roles:** Docente.'
+      x-permission:
+      - attendance.register
+      x-roles:
+      - Docente
+      x-use-cases:
+      - CU-02
+      - CU-03
+      responses:
+        '200':
+          description: Clases del día
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ClassSession'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /sessions/{id}:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+    get:
+      tags:
+      - Cumplimiento
+      summary: Detalle de una clase con su registro
+      description: '**Casos de uso:** CU-12. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-permission:
+      - compliance.view_own
+      - compliance.view_program
+      - compliance.view_all
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-12
+      responses:
+        '200':
+          description: Clase
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClassSession'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /sessions/{id}/check-in:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+    post:
+      tags:
+      - Asistencia
+      summary: Marcar entrada
+      description: 'Valida la red institucional (403 NOT_INSTITUTIONAL_NETWORK), que no exista entrada previa (409 ALREADY_CHECKED_IN)
+        y que la hora del servidor (America/Guayaquil) esté dentro de la clase (422 OUTSIDE_CLASS_WINDOW). Si pasaron más
+        de `late_tolerance_minutes` desde el inicio, queda con retraso (`late = true`). Sin cuerpo: usuario, IP y hora los toma el servidor.
+
+
+        **Casos de uso:** CU-02. **Roles:** Docente.'
+      x-permission:
+      - attendance.register
+      x-roles:
+      - Docente
+      x-use-cases:
+      - CU-02
+      responses:
+        '201':
+          description: Entrada registrada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttendanceRecord'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /sessions/{id}/check-out:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+    post:
+      tags:
+      - Asistencia
+      summary: Marcar salida con tema dictado
+      description: 'El tema es obligatorio (422 TOPIC_REQUIRED); la novedad es opcional. El tema no cambia el estado de la
+        clase. Requiere entrada previa y una sola salida (409 ALREADY_CHECKED_OUT). Una salida anterior al margen configurado
+        queda como `early_exit`. La salida se admite hasta `check_out_window_minutes` (30 por defecto) después del fin de la
+        clase (422 OUTSIDE_CLASS_WINDOW). La clase se cierra al terminar esa ventana; sin entrada, se cierra a la hora de fin.
+        Con entrada tardía y sin salida o con salida anticipada, el estado es `incomplete`.
+
+
+        **Casos de uso:** CU-03,H-20. **Roles:** Docente.'
+      x-permission:
+      - attendance.register
+      x-roles:
+      - Docente
+      x-use-cases:
+      - CU-03
+      - H-20
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckOutRequest'
+      responses:
+        '200':
+          description: Salida registrada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttendanceRecord'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /sessions/{id}/corrections:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+    get:
+      tags:
+      - Cumplimiento
+      summary: Historial de correcciones de la clase
+      description: '**Casos de uso:** CU-13. **Roles:** Director de Carrera, Talento Humano, Superadministrador.'
+      x-permission:
+      - compliance.correct_program
+      - compliance.correct_all
+      - compliance.view_all
+      x-roles:
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-13
+      responses:
+        '200':
+          description: Correcciones
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Correction'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags:
+      - Cumplimiento
+      summary: Corregir registro con motivo
+      description: 'Aplica a cualquier clase cerrada (cumplida, con retraso, incompleta o sin registro), por ejemplo ante una falla técnica. Una clase programada o en curso responde 409. Si la clase no tiene registro de asistencia, la corrección lo crea. Nunca borra datos: crea un movimiento nuevo
+        y una auditoría (quién, cuándo, valor anterior, motivo). El motivo es obligatorio. Tras corregir, la clase se vuelve
+        a evaluar.
+
+
+        **Casos de uso:** CU-13. **Roles:** Director de Carrera, Talento Humano.'
+      x-permission:
+      - compliance.correct_program
+      - compliance.correct_all
+      x-roles:
+      - Director de Carrera
+      - Talento Humano
+      x-use-cases:
+      - CU-13
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CorrectionRequest'
+      responses:
+        '201':
+          description: Corrección aplicada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClassSession'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /reports/compliance:
+    get:
+      tags:
+      - Reportes
+      summary: Reporte de cumplimiento
+      description: 'Director: su carrera. Talento Humano: todas. Incluye el tema dictado de cada clase.
+
+
+        **Casos de uso:** CU-07. **Roles:** Director de Carrera, Talento Humano.'
+      x-permission:
+      - reports.view_program
+      - reports.view_all
+      x-roles:
+      - Director de Carrera
+      - Talento Humano
+      x-use-cases:
+      - CU-07
+      parameters:
+      - name: date_from
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+      - name: date_to
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+      - name: teacher_id
+        in: query
+        schema:
+          type: integer
+      - name: period_id
+        in: query
+        schema:
+          type: integer
+      - name: program_id
+        in: query
+        schema:
+          type: integer
+      - name: format
+        in: query
+        schema:
+          type: string
+          enum:
+          - json
+          - xlsx
+          - pdf
+          default: json
+      responses:
+        '200':
+          description: Reporte
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComplianceReport'
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /reports/monthly:
+    get:
+      tags:
+      - Reportes
+      summary: Reporte mensual de retrasos e inasistencias
+      description: 'Es el reporte que el proceso programado deja en la bandeja el primer día del mes.
+
+
+        **Casos de uso:** CU-08. **Roles:** Director de Carrera, Talento Humano.'
+      x-permission:
+      - reports.view_program
+      - reports.view_all
+      x-roles:
+      - Director de Carrera
+      - Talento Humano
+      x-use-cases:
+      - CU-08
+      parameters:
+      - name: month
+        in: query
+        required: true
+        schema:
+          type: string
+          pattern: ^\d{4}-\d{2}$
+          example: 2026-11
+      - name: program_id
+        in: query
+        schema:
+          type: integer
+      - name: format
+        in: query
+        schema:
+          type: string
+          enum:
+          - json
+          - xlsx
+          - pdf
+          default: json
+      responses:
+        '200':
+          description: Reporte
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComplianceReport'
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /reports/indicators:
+    get:
+      tags:
+      - Reportes
+      summary: Indicadores de cumplimiento para el dashboard
+      description: 'Totales de clases por estado y horas dictadas frente a horas programadas. Director: su carrera. Talento Humano: todas.
+
+
+        **Casos de uso:** CU-09. **Roles:** Director de Carrera, Talento Humano.'
+      x-permission:
+      - reports.view_program
+      - reports.view_all
+      x-roles:
+      - Director de Carrera
+      - Talento Humano
+      x-use-cases:
+      - CU-09
+      parameters:
+      - name: date_from
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+      - name: date_to
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+      - name: period_id
+        in: query
+        schema:
+          type: integer
+      - name: program_id
+        in: query
+        schema:
+          type: integer
+      - name: teacher_id
+        in: query
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: Indicadores
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Indicators'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /notifications:
+    get:
+      tags:
+      - Avisos
+      summary: Bandeja de avisos del usuario
+      description: '**Casos de uso:** CU-05,CU-08. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-05
+      - CU-08
+      parameters:
+      - $ref: '#/components/parameters/page'
+      - $ref: '#/components/parameters/page_size'
+      - name: unread
+        in: query
+        schema:
+          type: boolean
+      responses:
+        '200':
+          description: Avisos
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Notification'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /notifications/{id}/read:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+    patch:
+      tags:
+      - Avisos
+      summary: Marcar aviso como leído
+      description: '**Casos de uso:** CU-05. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-05
+      responses:
+        '200':
+          description: Aviso leído
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notification'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /notifications/read-all:
+    post:
+      tags:
+      - Avisos
+      summary: Marcar todos como leídos
+      description: '**Casos de uso:** CU-05. **Roles:** Docente, Director de Carrera, Talento Humano, Superadministrador.'
+      x-roles:
+      - Docente
+      - Director de Carrera
+      - Talento Humano
+      - Superadministrador
+      x-use-cases:
+      - CU-05
+      responses:
+        '204':
+          description: Hecho
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /audit-logs:
+    get:
+      tags:
+      - Auditoría
+      summary: Bitácora de auditoría
+      description: 'Acciones críticas: correcciones de registros, cambios de horarios, usuarios, roles y configuración. Solo lectura; nada se borra.
+
+
+        **Casos de uso:** CU-13, CU-10. **Roles:** Superadministrador.'
+      x-permission:
+      - audit.view
+      x-roles:
+      - Superadministrador
+      x-use-cases:
+      - CU-13
+      - CU-10
+      parameters:
+      - $ref: '#/components/parameters/page'
+      - $ref: '#/components/parameters/page_size'
+      - name: date_from
+        in: query
+        schema:
+          type: string
+          format: date
+      - name: date_to
+        in: query
+        schema:
+          type: string
+          format: date
+      - name: user_id
+        in: query
+        schema:
+          type: integer
+      - name: action
+        in: query
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Lista
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AuditLog'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /settings:
+    get:
+      tags:
+      - Configuración
+      summary: Leer configuración
+      description: '**Casos de uso:** H-11. **Roles:** Superadministrador.'
+      x-permission:
+      - settings.manage
+      x-roles:
+      - Superadministrador
+      x-use-cases:
+      - H-11
+      responses:
+        '200':
+          description: Configuración
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    put:
+      tags:
+      - Configuración
+      summary: Actualizar configuración
+      description: 'Solo el Superadministrador entra a esta pantalla. Los procesos programados
+        leen estos valores en cada corrida.
+
+
+        **Casos de uso:** H-11. **Roles:** Superadministrador.'
+      x-permission:
+      - settings.manage
+      x-roles:
+      - Superadministrador
+      x-use-cases:
+      - H-11
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Settings'
+      responses:
+        '200':
+          description: Guardada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    PageMeta:
+      type: object
+      properties:
+        page:
+          type: integer
+        page_size:
+          type: integer
+        total:
+          type: integer
+    Error:
+      type: object
+      properties:
+        code:
+          type: string
+          example: TOPIC_REQUIRED
+        message:
+          type: string
+        details:
+          type: array
+          items:
+            type: object
+            properties:
+              field:
+                type: string
+              message:
+                type: string
+              row:
+                type: integer
+                description: Fila del CSV, si aplica
+      required:
+      - code
+      - message
+    LoginRequest:
+      type: object
+      properties:
+        identifier:
+          type: string
+          description: Correo institucional o cédula
+        password:
+          type: string
+          format: password
+      required:
+      - identifier
+      - password
+    LoginResponse:
+      type: object
+      properties:
+        access_token:
+          type: string
+        expires_in:
+          type: integer
+          description: Segundos de vida del token de acceso
+          example: 900
+        user:
+          $ref: '#/components/schemas/User'
+    Role:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        active:
+          type: boolean
+        permissions:
+          type: array
+          items:
+            $ref: '#/components/schemas/Permission'
+    RoleWrite:
+      type: object
+      properties:
+        name:
+          type: string
+        active:
+          type: boolean
+      required:
+      - name
+    RoleUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+        active:
+          type: boolean
+    Permission:
+      type: object
+      properties:
+        id:
+          type: integer
+        code:
+          type: string
+          example: attendance.register
+        module:
+          type: string
+          description: Módulo al que pertenece
+          example: Asistencia
+        description:
+          type: string
+    User:
+      type: object
+      properties:
+        id:
+          type: integer
+        role:
+          $ref: '#/components/schemas/Role'
+        full_name:
+          type: string
+        institutional_email:
+          type: string
+          format: email
+        id_number:
+          type: string
+        active:
+          type: boolean
+        permissions:
+          type: array
+          items:
+            type: string
+    UserCreate:
+      type: object
+      properties:
+        role_id:
+          type: integer
+        full_name:
+          type: string
+        institutional_email:
+          type: string
+          format: email
+        id_number:
+          type: string
+        password:
+          type: string
+          format: password
+        employment_type:
+          type: string
+          description: Solo si el rol es Docente
+      required:
+      - role_id
+      - full_name
+      - institutional_email
+      - id_number
+      - password
+    UserUpdate:
+      type: object
+      properties:
+        role_id:
+          type: integer
+        full_name:
+          type: string
+        institutional_email:
+          type: string
+          format: email
+        active:
+          type: boolean
+        password:
+          type: string
+          format: password
+          description: Restablece la contraseña
+    AcademicPeriod:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+        active:
+          type: boolean
+    AcademicPeriodWrite:
+      type: object
+      properties:
+        name:
+          type: string
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+        active:
+          type: boolean
+      required:
+      - name
+      - start_date
+      - end_date
+    AcademicPeriodUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+        active:
+          type: boolean
+    Program:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        director_id:
+          type: integer
+        active:
+          type: boolean
+    ProgramWrite:
+      type: object
+      properties:
+        name:
+          type: string
+        director_id:
+          type: integer
+        active:
+          type: boolean
+      required:
+      - name
+    ProgramUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+        director_id:
+          type: integer
+        active:
+          type: boolean
+    Course:
+      type: object
+      properties:
+        id:
+          type: integer
+        program_id:
+          type: integer
+        name:
+          type: string
+        level:
+          type: integer
+        active:
+          type: boolean
+    CourseWrite:
+      type: object
+      properties:
+        program_id:
+          type: integer
+        name:
+          type: string
+        level:
+          type: integer
+        active:
+          type: boolean
+      required:
+      - program_id
+      - name
+    CourseUpdate:
+      type: object
+      properties:
+        program_id:
+          type: integer
+        name:
+          type: string
+        level:
+          type: integer
+        active:
+          type: boolean
+    Section:
+      type: object
+      properties:
+        id:
+          type: integer
+        program_id:
+          type: integer
+        period_id:
+          type: integer
+        level:
+          type: integer
+        name:
+          type: string
+          example: A
+        active:
+          type: boolean
+    SectionWrite:
+      type: object
+      properties:
+        program_id:
+          type: integer
+        period_id:
+          type: integer
+        level:
+          type: integer
+        name:
+          type: string
+        active:
+          type: boolean
+      required:
+      - program_id
+      - period_id
+      - level
+      - name
+    SectionUpdate:
+      type: object
+      properties:
+        program_id:
+          type: integer
+        period_id:
+          type: integer
+        level:
+          type: integer
+        name:
+          type: string
+        active:
+          type: boolean
+    Classroom:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        active:
+          type: boolean
+    ClassroomWrite:
+      type: object
+      properties:
+        name:
+          type: string
+        active:
+          type: boolean
+      required:
+      - name
+    ClassroomUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+        active:
+          type: boolean
+    Holiday:
+      type: object
+      properties:
+        id:
+          type: integer
+        period_id:
+          type: integer
+        type:
+          $ref: '#/components/schemas/HolidayType'
+        holiday_date:
+          type: string
+          format: date
+          description: Fecha del feriado o primer día de la suspensión
+        end_date:
+          type: string
+          format: date
+          nullable: true
+          description: Último día de la suspensión; nulo si es un solo día
+        reason:
+          type: string
+    HolidayWrite:
+      type: object
+      properties:
+        period_id:
+          type: integer
+        type:
+          $ref: '#/components/schemas/HolidayType'
+        holiday_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+          nullable: true
+        reason:
+          type: string
+      required:
+      - period_id
+      - type
+      - holiday_date
+      - reason
+    Schedule:
+      type: object
+      properties:
+        id:
+          type: integer
+        active:
+          type: boolean
+          readOnly: true
+        period_id:
+          type: integer
+        teacher:
+          type: object
+          properties:
+            id:
+              type: integer
+            full_name:
+              type: string
+        course:
+          $ref: '#/components/schemas/Course'
+        section:
+          $ref: '#/components/schemas/Section'
+        classroom:
+          $ref: '#/components/schemas/Classroom'
+        weekday:
+          type: integer
+          minimum: 1
+          maximum: 7
+          description: 1 = lunes
+        start_time:
+          type: string
+          pattern: ^\d{2}:\d{2}$
+          example: 07:00
+        end_time:
+          type: string
+          pattern: ^\d{2}:\d{2}$
+          example: '09:00'
+    ScheduleWrite:
+      type: object
+      properties:
+        period_id:
+          type: integer
+        teacher_id:
+          type: integer
+        course_id:
+          type: integer
+        section_id:
+          type: integer
+        classroom_id:
+          type: integer
+        weekday:
+          type: integer
+          minimum: 1
+          maximum: 7
+        start_time:
+          type: string
+          pattern: ^\d{2}:\d{2}$
+          example: 07:00
+        end_time:
+          type: string
+          pattern: ^\d{2}:\d{2}$
+          example: '09:00'
+      required:
+      - period_id
+      - teacher_id
+      - course_id
+      - section_id
+      - classroom_id
+      - weekday
+      - start_time
+      - end_time
+    ScheduleUpdate:
+      type: object
+      properties:
+        period_id:
+          type: integer
+        teacher_id:
+          type: integer
+        course_id:
+          type: integer
+        section_id:
+          type: integer
+        classroom_id:
+          type: integer
+        weekday:
+          type: integer
+          minimum: 1
+          maximum: 7
+        start_time:
+          type: string
+          pattern: ^\d{2}:\d{2}$
+          example: 07:00
+        end_time:
+          type: string
+          pattern: ^\d{2}:\d{2}$
+          example: '09:00'
+    ScheduleSaved:
+      allOf:
+      - $ref: '#/components/schemas/Schedule'
+      - type: object
+        properties:
+          sessions_generated:
+            type: integer
+          sessions_deleted:
+            type: integer
+    ImportPreview:
+      type: object
+      properties:
+        import_id:
+          type: string
+          format: uuid
+        total_rows:
+          type: integer
+        valid_rows:
+          type: integer
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              row:
+                type: integer
+              field:
+                type: string
+              message:
+                type: string
+    ImportResult:
+      type: object
+      properties:
+        saved:
+          type: integer
+        sessions_generated:
+          type: integer
+    SessionStatus:
+      type: string
+      enum:
+      - scheduled
+      - in_progress
+      - fulfilled
+      - late
+      - incomplete
+      - no_record
+      description: Programada, En curso, Cumplida, Con retraso, Incompleta, Sin registro
+    ClassSession:
+      type: object
+      properties:
+        id:
+          type: integer
+        schedule:
+          $ref: '#/components/schemas/Schedule'
+        session_date:
+          type: string
+          format: date
+        status:
+          $ref: '#/components/schemas/SessionStatus'
+        topic:
+          type: string
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+        record:
+          allOf:
+          - $ref: '#/components/schemas/AttendanceRecord'
+          nullable: true
+    AttendanceRecord:
+      type: object
+      properties:
+        id:
+          type: integer
+        session_id:
+          type: integer
+        check_in:
+          type: string
+          format: date-time
+          nullable: true
+        check_out:
+          type: string
+          format: date-time
+          nullable: true
+        late:
+          type: boolean
+        early_exit:
+          type: boolean
+        check_in_user_id:
+          type: integer
+          nullable: true
+        check_in_ip:
+          type: string
+          nullable: true
+        check_out_user_id:
+          type: integer
+          nullable: true
+        check_out_ip:
+          type: string
+          nullable: true
+    CheckOutRequest:
+      type: object
+      properties:
+        topic:
+          type: string
+          minLength: 1
+          description: Tema dictado (obligatorio)
+        notes:
+          type: string
+          description: Novedad (opcional)
+      required:
+      - topic
+    CorrectionRequest:
+      type: object
+      properties:
+        check_in:
+          type: string
+          format: date-time
+        check_out:
+          type: string
+          format: date-time
+        topic:
+          type: string
+        notes:
+          type: string
+        reason:
+          type: string
+          minLength: 1
+      required:
+      - reason
+    Correction:
+      type: object
+      properties:
+        id:
+          type: integer
+        session_id:
+          type: integer
+        record_id:
+          type: integer
+          nullable: true
+          description: Nulo si la clase no tenía registro de asistencia al corregir
+        made_by:
+          type: object
+          properties:
+            id:
+              type: integer
+            full_name:
+              type: string
+        previous_value:
+          type: string
+        new_value:
+          type: string
+        reason:
+          type: string
+        made_at:
+          type: string
+          format: date-time
+    Notification:
+      type: object
+      properties:
+        id:
+          type: integer
+        type:
+          type: string
+          enum:
+          - class_reminder
+          - monthly_report
+        payload:
+          type: object
+          nullable: true
+          description: 'class_reminder: {session_id}. monthly_report: {month (YYYY-MM), program_id} para abrir GET /reports/monthly.'
+        session_id:
+          type: integer
+          nullable: true
+        message:
+          type: string
+        is_read:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+    HolidayType:
+      type: string
+      enum:
+      - holiday
+      - suspension
+      description: Feriado o suspensión de clases
+    ChangePasswordRequest:
+      type: object
+      properties:
+        current_password:
+          type: string
+          format: password
+        new_password:
+          type: string
+          format: password
+          minLength: 8
+          description: Al menos 8 caracteres, con una letra y un número
+      required:
+      - current_password
+      - new_password
+    Teacher:
+      type: object
+      properties:
+        id:
+          type: integer
+        user_id:
+          type: integer
+        full_name:
+          type: string
+        institutional_email:
+          type: string
+          format: email
+        employment_type:
+          type: string
+        active:
+          type: boolean
+    DirectorSummary:
+      type: object
+      properties:
+        id:
+          type: integer
+        full_name:
+          type: string
+        institutional_email:
+          type: string
+          format: email
+        active:
+          type: boolean
+    AuditLog:
+      type: object
+      properties:
+        id:
+          type: integer
+        user:
+          type: object
+          properties:
+            id:
+              type: integer
+            full_name:
+              type: string
+        action:
+          type: string
+          example: correction.create
+        entity:
+          type: string
+          example: class_session
+        entity_id:
+          type: integer
+        previous_value:
+          type: string
+          nullable: true
+        new_value:
+          type: string
+          nullable: true
+        reason:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+    Indicators:
+      type: object
+      properties:
+        date_from:
+          type: string
+          format: date
+        date_to:
+          type: string
+          format: date
+        classes:
+          type: object
+          properties:
+            total:
+              type: integer
+            fulfilled:
+              type: integer
+            late:
+              type: integer
+            incomplete:
+              type: integer
+            no_record:
+              type: integer
+        hours:
+          type: object
+          properties:
+            scheduled:
+              type: number
+            taught:
+              type: number
+        compliance_percent:
+          type: number
+          description: Clases cumplidas o con retraso sobre las cerradas (cumplida, con retraso, incompleta y sin registro)
+    Settings:
+      type: object
+      properties:
+        late_tolerance_minutes:
+          type: integer
+          default: 10
+        early_exit_margin_minutes:
+          type: integer
+          default: 10
+        notice_advance_minutes:
+          type: integer
+          default: 15
+        check_out_window_minutes:
+          type: integer
+          default: 30
+          description: Minutos después del fin de la clase en los que aún se admite la salida
+        allowed_ip_ranges:
+          type: array
+          items:
+            type: string
+            example: 10.0.0.0/16
+      required:
+      - late_tolerance_minutes
+      - early_exit_margin_minutes
+      - notice_advance_minutes
+      - check_out_window_minutes
+      - allowed_ip_ranges
+    ComplianceReport:
+      type: object
+      properties:
+        date_from:
+          type: string
+          format: date
+        date_to:
+          type: string
+          format: date
+        totals:
+          type: object
+          properties:
+            fulfilled:
+              type: integer
+            late:
+              type: integer
+            incomplete:
+              type: integer
+            no_record:
+              type: integer
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClassSession'
+  responses:
+    Unauthorized:
+      description: Sesión inválida, expirada o credenciales incorrectas
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: Sin permiso o fuera de la red institucional (NOT_INSTITUTIONAL_NETWORK)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: No existe o no pertenece al alcance del usuario
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: 'Conflicto: cruce de horario (SCHEDULE_CONFLICT), entrada o salida ya registrada (ALREADY_CHECKED_IN, ALREADY_CHECKED_OUT),
+        elemento en uso'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unprocessable:
+      description: Validación fallida (TOPIC_REQUIRED, OUTSIDE_CLASS_WINDOW, REASON_REQUIRED, campos inválidos)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  parameters:
+    page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    page_size:
+      name: page_size
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
